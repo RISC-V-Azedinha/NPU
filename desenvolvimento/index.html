@@ -1026,6 +1026,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tecnicas-de-teste" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Técnicas de teste
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#comandos-de-simulacao" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1316,6 +1327,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tecnicas-de-teste" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Técnicas de teste
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#comandos-de-simulacao" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1467,9 +1489,71 @@
 <li><strong>Golden Model</strong>: O Python calcula a mesma operação matricial matematicamente.</li>
 <li><strong>Asserção (Assert)</strong>: O resultado que sai do VHDL é comparado com o resultado do Golden Model. Se divergirem, o teste falha.</li>
 </ol>
+<h3 id="tecnicas-de-teste">Técnicas de teste<a class="headerlink" href="#tecnicas-de-teste" title="Permanent link">&para;</a></h3>
+<p>Sobre essa estrutura, os testes da NPU combinam técnicas diferentes, cada uma voltada a um tipo de erro:</p>
+<table>
+<thead>
+<tr>
+<th>Técnica</th>
+<th>Teste</th>
+<th>O que verifica</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Modelo de referência (<em>golden model</em>)</td>
+<td>Todos</td>
+<td>A saída de cada teste é comparada com o mesmo cálculo feito em Python (produto de matrizes, viés, requantização e ReLU), escrito a partir da especificação</td>
+</tr>
+<tr>
+<td>Estímulos aleatórios (<em>fuzzing</em>)</td>
+<td><code>test_mac_pe::test_03_fuzzing</code>, <code>test_array::test_os_fuzzing</code>, <code>test_npu_core::test_core_fuzzing</code></td>
+<td>Matrizes e operandos sorteados no PE, no arranjo e no núcleo, conferidos com o modelo</td>
+</tr>
+<tr>
+<td>Casos extremos</td>
+<td><code>test_npu_top::test_corner_cases_from_hell</code>, <code>test_post_process</code></td>
+<td>Saturação máxima positiva e negativa da requantização, entradas nulas e um acumulador com 100 produtos somados</td>
+</tr>
+<tr>
+<td>Robustez a uso indevido (<em>chaos monkey</em>)</td>
+<td><code>test_npu_top::test_chaos_monkey_mmio</code></td>
+<td>Enquanto a NPU calcula, uma tarefa paralela escreve lixo, em intervalos aleatórios, nos registradores <code>CONFIG</code>, <code>QUANT_MULT</code>, <code>WRITE_W</code> e <code>CMD</code>; a trava de ocupado precisa ignorar tudo, e o resultado tem de sair correto</td>
+</tr>
+<tr>
+<td>Contrapressão (<em>backpressure</em>)</td>
+<td><code>test_npu_top::test_backpressure_torture</code></td>
+<td>Os resultados são lidos com atrasos aleatórios e longos, forçando a fila de saída a encher e o controlador a pausar o esvaziamento do arranjo sem perder nem duplicar dados</td>
+</tr>
+<tr>
+<td>Estado entre execuções</td>
+<td><code>test_npu_top::test_consecutive_runs_no_reset</code></td>
+<td>Várias execuções seguidas sem <em>reset</em>, para garantir que a FSM limpa o próprio estado</td>
+</tr>
+<tr>
+<td>Compatibilidade</td>
+<td><code>test_npu_double_buffer::test_legacy_mode_unaffected</code></td>
+<td>Um recurso novo (<em>double buffering</em>) não altera o comportamento do modo anterior</td>
+</tr>
+<tr>
+<td>Teste dirigido por mecanismo</td>
+<td><code>test_npu_top</code>: <code>test_resident_weights</code>, <code>test_im2col_hw</code>, <code>test_tile_sequencer</code>, <code>test_gemv_dense</code>, <code>test_stream_overlap_fusion</code>, <code>test_layer_descriptors</code></td>
+<td>Cada mecanismo de movimentação de dados em cenários reais (por exemplo, a geometria da convolução do MNIST no <em>im2col</em>)</td>
+</tr>
+<tr>
+<td>Ponta a ponta com modelos treinados</td>
+<td><code>test_npu_mnist</code>, <code>test_npu_iris</code></td>
+<td>Modelos treinados com o scikit-learn (regressão logística no MNIST e no Iris) são quantizados e executados na NPU; a saída precisa ser idêntica à do modelo quantizado, e o Iris também exige uma acurácia mínima</td>
+</tr>
+</tbody>
+</table>
+<p>Os testes aleatórios usam o gerador do Python, que o Cocotb inicializa com uma semente nova a cada execução e registra no log (<code>Seeding Python random module with ...</code>). Uma execução que falhou pode ser repetida com a mesma semente:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">COCOTB_RANDOM_SEED</span><span class="o">=</span>&lt;semente&gt;<span class="w"> </span>make<span class="w"> </span>cocotb<span class="w"> </span><span class="nv">TEST</span><span class="o">=</span>test_npu_top<span class="w"> </span><span class="nv">TOP</span><span class="o">=</span>npu_top
+</span></code></pre></div>
+<p>Depois da simulação, a verificação continua na placa: integrada ao SoC, cada resultado da NPU é recalculado pela CPU e comparado byte a byte (teste diferencial), e os resultados da CNN do MNIST são comparados, bit a bit, com uma emulação da aritmética da NPU (ver <a href="../avaliacao/desempenho/">Desempenho</a>). A metodologia completa, comum ao SoC, está na página de <a href="https://risc-v-azedinha.github.io/RISC-V/dev/desenvolvimento/verificacao/#tecnicas-de-teste">Verificação</a> do SoC.</p>
 <h3 id="comandos-de-simulacao">Comandos de Simulação<a class="headerlink" href="#comandos-de-simulacao" title="Permanent link">&para;</a></h3>
 <p>Todos os testes automatizados residem na pasta <code>sim/</code>. Para rodar um teste, você precisa especificar o testbench (<code>TEST</code>) e a entidade de topo (<code>TOP</code>):</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>make<span class="w"> </span>cocotb<span class="w"> </span><span class="nv">TEST</span><span class="o">=</span>&lt;nome_do_testbench&gt;<span class="w"> </span><span class="nv">TOP</span><span class="o">=</span>&lt;entidade_top_level&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>make<span class="w"> </span>cocotb<span class="w"> </span><span class="nv">TEST</span><span class="o">=</span>&lt;nome_do_testbench&gt;<span class="w"> </span><span class="nv">TOP</span><span class="o">=</span>&lt;entidade_top_level&gt;
 </span></code></pre></div>
 <div class="admonition example">
 <p class="admonition-title">Exemplo Prático</p>
@@ -1478,7 +1562,7 @@
 </div>
 <h3 id="visualizacao-de-ondas-gtkwave">Visualização de Ondas (GTKWave)<a class="headerlink" href="#visualizacao-de-ondas-gtkwave" title="Permanent link">&para;</a></h3>
 <p>Após a simulação, um arquivo <code>.vcd</code> é gerado na pasta <code>build/</code>. Para inspecionar os sinais:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>make<span class="w"> </span>view<span class="w"> </span><span class="nv">TEST</span><span class="o">=</span>&lt;nome_do_testbench&gt;
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>make<span class="w"> </span>view<span class="w"> </span><span class="nv">TEST</span><span class="o">=</span>&lt;nome_do_testbench&gt;
 </span></code></pre></div>
 <h3 id="atalhos-para-datasets">Atalhos para Datasets<a class="headerlink" href="#atalhos-para-datasets" title="Permanent link">&para;</a></h3>
 <p>Para simulações de integração completa do sistema (End-to-End), temos atalhos prontos:</p>
@@ -1510,11 +1594,11 @@
 <p>A partir da raiz do repositório, você pode invocar o Vivado em modo <em>batch</em> (sem interface gráfica) através do Makefile.</p>
 <h4 id="fluxo-inteligente-completo">Fluxo Inteligente Completo<a class="headerlink" href="#fluxo-inteligente-completo" title="Permanent link">&para;</a></h4>
 <p>Verifica se o bitstream já existe. Se não existir, ele sintetiza o projeto e, em seguida, grava na FPGA conectada via USB.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>make<span class="w"> </span>fpga
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>make<span class="w"> </span>fpga
 </span></code></pre></div>
 <h4 id="forcar-a-geracao-do-bitstream">Forçar a Geração do Bitstream<a class="headerlink" href="#forcar-a-geracao-do-bitstream" title="Permanent link">&para;</a></h4>
 <p>Se você alterou o código VHDL e precisa forçar uma nova síntese e implementação do zero:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>make<span class="w"> </span>fpga_bit
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>make<span class="w"> </span>fpga_bit
 </span></code></pre></div>
 <div class="admonition tip">
 <p class="admonition-title">Rastreamento de Modificações</p>
@@ -1522,7 +1606,7 @@
 </div>
 <h4 id="apenas-programar">Apenas Programar<a class="headerlink" href="#apenas-programar" title="Permanent link">&para;</a></h4>
 <p>Se o bitstream já estiver gerado e você só quiser regravar a placa:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>make<span class="w"> </span>fpga_prog
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>make<span class="w"> </span>fpga_prog
 </span></code></pre></div>
 <div class="admonition tip">
 <p class="admonition-title">Upload para a FPGA</p>
@@ -1548,7 +1632,7 @@
     <span class="md-icon" title="Última atualização">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-datetime" title="24 de novembro de 2026 22:05:03 UTC">24 de novembro de 2026 22:05:03</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-datetime" title="4 de dezembro de 2026 00:34:12 UTC">4 de dezembro de 2026 00:34:12</span>
   </span>
 
     
