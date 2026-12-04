@@ -18,6 +18,30 @@ Todos os testes automatizados residem na pasta `sim/`. A lógica de um teste tí
 3. **Golden Model**: O Python calcula a mesma operação matricial matematicamente.
 4. **Asserção (Assert)**: O resultado que sai do VHDL é comparado com o resultado do Golden Model. Se divergirem, o teste falha.
 
+### Técnicas de teste
+
+Sobre essa estrutura, os testes da NPU combinam técnicas diferentes, cada uma voltada a um tipo de erro:
+
+| Técnica | Teste | O que verifica |
+|---|---|---|
+| Modelo de referência (*golden model*) | Todos | A saída de cada teste é comparada com o mesmo cálculo feito em Python (produto de matrizes, viés, requantização e ReLU), escrito a partir da especificação |
+| Estímulos aleatórios (*fuzzing*) | `test_mac_pe::test_03_fuzzing`, `test_array::test_os_fuzzing`, `test_npu_core::test_core_fuzzing` | Matrizes e operandos sorteados no PE, no arranjo e no núcleo, conferidos com o modelo |
+| Casos extremos | `test_npu_top::test_corner_cases_from_hell`, `test_post_process` | Saturação máxima positiva e negativa da requantização, entradas nulas e um acumulador com 100 produtos somados |
+| Robustez a uso indevido (*chaos monkey*) | `test_npu_top::test_chaos_monkey_mmio` | Enquanto a NPU calcula, uma tarefa paralela escreve lixo, em intervalos aleatórios, nos registradores `CONFIG`, `QUANT_MULT`, `WRITE_W` e `CMD`; a trava de ocupado precisa ignorar tudo, e o resultado tem de sair correto |
+| Contrapressão (*backpressure*) | `test_npu_top::test_backpressure_torture` | Os resultados são lidos com atrasos aleatórios e longos, forçando a fila de saída a encher e o controlador a pausar o esvaziamento do arranjo sem perder nem duplicar dados |
+| Estado entre execuções | `test_npu_top::test_consecutive_runs_no_reset` | Várias execuções seguidas sem *reset*, para garantir que a FSM limpa o próprio estado |
+| Compatibilidade | `test_npu_double_buffer::test_legacy_mode_unaffected` | Um recurso novo (*double buffering*) não altera o comportamento do modo anterior |
+| Teste dirigido por mecanismo | `test_npu_top`: `test_resident_weights`, `test_im2col_hw`, `test_tile_sequencer`, `test_gemv_dense`, `test_stream_overlap_fusion`, `test_layer_descriptors` | Cada mecanismo de movimentação de dados em cenários reais (por exemplo, a geometria da convolução do MNIST no *im2col*) |
+| Ponta a ponta com modelos treinados | `test_npu_mnist`, `test_npu_iris` | Modelos treinados com o scikit-learn (regressão logística no MNIST e no Iris) são quantizados e executados na NPU; a saída precisa ser idêntica à do modelo quantizado, e o Iris também exige uma acurácia mínima |
+
+Os testes aleatórios usam o gerador do Python, que o Cocotb inicializa com uma semente nova a cada execução e registra no log (`Seeding Python random module with ...`). Uma execução que falhou pode ser repetida com a mesma semente:
+
+```bash
+COCOTB_RANDOM_SEED=<semente> make cocotb TEST=test_npu_top TOP=npu_top
+```
+
+Depois da simulação, a verificação continua na placa: integrada ao SoC, cada resultado da NPU é recalculado pela CPU e comparado byte a byte (teste diferencial), e os resultados da CNN do MNIST são comparados, bit a bit, com uma emulação da aritmética da NPU (ver [Desempenho](avaliacao/desempenho.md)). A metodologia completa, comum ao SoC, está na página de [Verificação](https://risc-v-azedinha.github.io/RISC-V/dev/desenvolvimento/verificacao/#tecnicas-de-teste) do SoC.
+
 ### Comandos de Simulação
 
 Todos os testes automatizados residem na pasta `sim/`. Para rodar um teste, você precisa especificar o testbench (`TEST`) e a entidade de topo (`TOP`):
