@@ -86,6 +86,12 @@ architecture rtl of mac_pe is
     signal last_reg   : std_logic  := '0';                -- Marca de fim de tile
     signal shadow_reg : npu_acc_t  := (others => '0');    -- Acumulador sombra (tiles encadeados)
 
+    -- Produto e acumulação nos blocos DSP48 (o produto 8x8 e a soma de 32 bits em LUTs eram o caminho mais
+    -- longo do SoC: 16 níveis de lógica)
+    attribute use_dsp : string;
+    attribute use_dsp of acc_reg    : signal is "yes";
+    attribute use_dsp of shadow_reg : signal is "yes";
+
     ---------------------------------------------------------------------------------------------------------
 
 begin 
