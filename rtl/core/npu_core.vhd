@@ -106,10 +106,28 @@ architecture struct of npu_core is
     signal last_skewed    : std_logic_vector(ROWS-1 downto 0);
     signal ovl_valid      : std_logic;
     signal ovl_accs       : std_logic_vector((COLS * ACC_W)-1 downto 0);
+    signal r_gemv_en      : std_logic := '0';                -- gemv_en registrado (configuração fixa)
+    signal r_ovl_en       : std_logic := '0';                -- ovl_en registrado (configuração fixa)
 
     ---------------------------------------------------------------------------------------------------------
 
 begin
+
+    -- Cópia local e registrada dos modos (GEMV e tiles encadeados). Eles são configuração fixa durante um
+    -- cálculo (escritos no MODE antes do disparo), mas chegavam direto do banco de registradores aos 16 PEs:
+    -- o registro aqui, perto do array, tira esse fio longo do caminho do multiplicador e do acumulador.
+    process(clk)
+    begin
+        if rising_edge(clk) then
+            if rst_n = '0' then
+                r_gemv_en <= '0';
+                r_ovl_en  <= '0';
+            else
+                r_gemv_en <= gemv_en;
+                r_ovl_en  <= ovl_en;
+            end if;
+        end if;
+    end process;
 
     -- INPUT BUFFER HORIZONTAL ------------------------------------------------------------------------------
 
@@ -164,9 +182,9 @@ begin
             drain_output  => acc_dump,
             input_weights => weights_skewed,
             input_acts    => acts_skewed,
-            gemv_en       => gemv_en,
+            gemv_en       => r_gemv_en,
             gemv_weights  => gemv_skewed,
-            ovl_en        => ovl_en,
+            ovl_en        => r_ovl_en,
             input_last    => last_skewed,
             ovl_valid     => ovl_valid,
             ovl_accs      => ovl_accs,
@@ -177,7 +195,7 @@ begin
 
     -- No modo OS, a saída é válida enquanto estamos drenando (acc_dump = '1').
     
-    output_accs <= ovl_accs  when ovl_en = '1' else array_out_accs;
+    output_accs <= ovl_accs  when r_ovl_en = '1' else array_out_accs;
 
     last_gated <= last_in and valid_in;
 
@@ -239,7 +257,7 @@ begin
     -- Como o Systolic Array (no modo Drain) já coloca o dado na saída combinacionalmente
     -- (baseado no registrador interno), o dado é válido no mesmo ciclo que acc_dump está alto.
 
-    valid_out   <= ovl_valid when ovl_en = '1' else acc_dump;
+    valid_out   <= ovl_valid when r_ovl_en = '1' else acc_dump;
 
     ---------------------------------------------------------------------------------------------------------
 
