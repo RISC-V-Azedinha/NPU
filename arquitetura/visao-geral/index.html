@@ -23,7 +23,7 @@
       
       
       <link rel="icon" href="../../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.3">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
     
     
       
@@ -1289,16 +1289,16 @@
 
 
 <h1 id="visao-geral">Visão geral<a class="headerlink" href="#visao-geral" title="Permanent link">&para;</a></h1>
-<p>A NPU (<code>npu_top.vhd</code>) é um coprocessador mapeado em memória. A CPU, ou um canal de DMA, configura-a escrevendo em registradores e envia os dados por portas dedicadas; a NPU calcula e entrega os resultados numa fila de saída, de onde são lidos pelo mesmo barramento.</p>
+<p>A NPU é um coprocessador mapeado em memória, com dois topos: <code>npu_axil.vhd</code>, escravo AXI4-Lite, e <code>npu_top.vhd</code>, com o barramento <code>vld</code>/<code>rdy</code> original (ver <a href="#interface-com-o-sistema">Interface com o sistema</a>). Os dois envolvem o mesmo <code>npu_engine.vhd</code>. A CPU, ou um canal de DMA, configura-a escrevendo em registradores e envia os dados por portas dedicadas; a NPU calcula e entrega os resultados numa fila de saída, de onde são lidos pelo mesmo barramento.</p>
 <figure class="ax-figura">
 <p><img alt="Arquitetura da NPU" src="../../assets/figuras/npu.svg" width="780" />
   </p>
-<figcaption>Arquitetura da NPU (<code>npu_top.vhd</code>). As ativações vêm da RAM de ativações ou, na convolução, das janelas montadas pelo <em>im2col</em> a partir da imagem, escolhidas por um multiplexador; os resultados passam pela PPU até a FIFO de saída ou, na fusão de camadas, voltam à RAM de ativações.</figcaption>
+<figcaption>Arquitetura da NPU (<code>npu_engine.vhd</code>). As ativações vêm da RAM de ativações ou, na convolução, das janelas montadas pelo <em>im2col</em> a partir da imagem, escolhidas por um multiplexador; os resultados passam pela PPU até a FIFO de saída ou, na fusão de camadas, voltam à RAM de ativações.</figcaption>
 </figure>
 <p>A arquitetura se divide em um <strong>plano de controle</strong> e um <strong>caminho de dados</strong>.</p>
 <h2 id="plano-de-controle">Plano de controle<a class="headerlink" href="#plano-de-controle" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Banco de registradores</strong> (<code>npu_register_file</code>): decodifica os acessos MMIO. Reúne os registradores de controle (<code>STATUS</code>, <code>CMD</code>, <code>CONFIG</code>), as portas de dados (<code>W_PORT</code>, <code>I_PORT</code>, <code>IMG</code>, <code>O_DATA</code>, <code>DESC</code>) e a configuração das camadas (bases das memórias, geometria do <em>im2col</em>, número de <em>tiles</em>, modo, formato da saída, quantização e vieses). O mapa completo está na <a href="../../software/#api-de-programacao">API de programação</a>.</li>
+<li><strong>Banco de registradores</strong> (<code>npu_register_file</code>): decodifica os acessos MMIO, com canais de escrita e de leitura independentes. Reúne os registradores de controle (<code>STATUS</code>, <code>CMD</code>, <code>CONFIG</code>), as portas de dados (<code>W_PORT</code>, <code>I_PORT</code>, <code>IMG</code>, <code>O_DATA</code>, <code>DESC</code>) e a configuração das camadas (bases das memórias, geometria do <em>im2col</em>, número de <em>tiles</em>, modo, formato da saída, quantização e vieses). O mapa completo está na <a href="../../software/#api-de-programacao">API de programação</a>.</li>
 <li><strong>Controlador</strong> (<code>npu_controller</code>): máquina de estados que, a partir de um comando <code>START</code>, gera os ponteiros de leitura das memórias locais e os sinais do núcleo, sequencia as passagens (<em>tiles</em>) e controla o esvaziamento dos acumuladores. Ver <a href="../memorias-controle/">Memórias e controle</a>.</li>
 <li><strong>Processador de comandos</strong> (<code>npu_cmd_proc</code>): executa programas de configuração (descritores de camada) recebidos pela porta <code>DESC</code>, de modo que a CPU não precisa escrever registradores durante a inferência. Ver <a href="../memorias-controle/#processador-de-comandos">Processador de comandos</a>.</li>
 </ul>
@@ -1317,7 +1317,30 @@
 <figcaption>Diagrama de blocos do SoC (<code>soc_top.vhd</code>): mestres (CPU e DMA) e escravos mapeados em memória ligados por uma interconexão <em>crossbar</em>; a NPU ocupa a região <code>0x9</code> do mapa de endereços.</figcaption>
 </figure>
 <h2 id="interface-com-o-sistema">Interface com o sistema<a class="headerlink" href="#interface-com-o-sistema" title="Permanent link">&para;</a></h2>
-<p>A comunicação com o hospedeiro usa E/S mapeada em memória (MMIO): sinais de endereço, dado e escrita (<code>addr_i</code>, <code>data_i</code>, <code>we_i</code>) e leitura (<code>data_o</code>), com <em>handshake</em> de validade e prontidão (<code>vld</code>/<code>rdy</code>) que permite à NPU <strong>segurar o barramento</strong> quando um dado ainda não está disponível. Esse recurso é o que permite ler a saída ou enviar descritores sem consultar o registrador de estado. Ao fim de um cálculo, a NPU pode sinalizar a CPU pela interrupção <code>irq_done_o</code>.</p>
+<p>A comunicação com o hospedeiro usa E/S mapeada em memória (MMIO). O banco de registradores recebe a escrita e a leitura por <strong>canais independentes</strong>, cada um com endereço, aceite e um sinal de espera (<em>stall</em>), e há dois topos para ligá-los a um barramento:</p>
+<table>
+<thead>
+<tr>
+<th>Topo</th>
+<th>Barramento</th>
+<th>Comportamento</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>npu_axil</code></td>
+<td>AXI4-Lite (escravo)</td>
+<td>Escrita (AW/W/B) e leitura (AR/R) no mesmo ciclo; uma transação por ciclo em cada canal enquanto o mestre aceita as respostas; respostas B e R registradas. É o topo usado no SoC RISC-V</td>
+</tr>
+<tr>
+<td><code>npu_top</code></td>
+<td><code>vld</code>/<code>rdy</code> original (<code>addr_i</code>, <code>data_i</code>, <code>we_i</code>, <code>data_o</code>)</td>
+<td>Um acesso por vez; portas de dados respondem no ciclo do pedido, registradores de controle um ciclo depois. Usado pelos testes e pelo <code>fpga_tester</code></td>
+</tr>
+</tbody>
+</table>
+<p>Nos dois, a NPU pode <strong>segurar o pedido</strong> quando o dado ainda não está disponível: a leitura da <code>O_DATA</code> com a FIFO vazia e a NPU ocupada espera o próximo resultado, e a escrita na <code>DESC</code> com a fila cheia espera abrir espaço (no AXI, segurando o <code>ARREADY</code> ou o <code>AWREADY</code>). Esse recurso é o que permite ler a saída ou enviar descritores sem consultar o registrador de estado. Uma escrita de controle só tem efeito dois ciclos depois de aceita; até lá, as leituras esperam, para que quem lê depois da resposta da escrita já veja o efeito (por exemplo, <code>BUSY</code> depois do <code>START</code>).</p>
+<p>No <code>npu_axil</code>, só os 8 bits menos significativos do endereço são decodificados, a escrita é sempre da palavra inteira (<code>WSTRB</code> é ignorado) e a resposta é sempre <code>OKAY</code>. Ao fim de um cálculo, a NPU pode sinalizar a CPU pela interrupção <code>irq_done_o</code>.</p>
 <h2 id="mecanismos-de-movimentacao-de-dados">Mecanismos de movimentação de dados<a class="headerlink" href="#mecanismos-de-movimentacao-de-dados" title="Permanent link">&para;</a></h2>
 <p>O arranjo só calcula enquanto recebe dados. Num SoC em que CPU, memória e NPU dividem o barramento, enviar os pesos a cada inferência, montar as janelas da convolução na CPU ou configurar cada passagem com escritas MMIO deixaria o arranjo parado a maior parte do tempo. A NPU reúne os mecanismos abaixo, descritos em <a href="../movimentacao-dados/">Movimentação de dados</a>:</p>
 <table>
@@ -1387,7 +1410,7 @@
     <span class="md-icon" title="Última atualização">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-datetime" title="24 de novembro de 2026 22:05:03 UTC">24 de novembro de 2026 22:05:03</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-datetime" title="29 de dezembro de 2026 03:11:16 UTC">29 de dezembro de 2026 03:11:16</span>
   </span>
 
     
