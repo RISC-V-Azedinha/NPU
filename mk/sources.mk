@@ -17,7 +17,9 @@ VHDL_SRCS += $(RTL_DIR)/npu_cmd_proc.vhd
 VHDL_SRCS += $(RTL_DIR)/npu_controller.vhd
 VHDL_SRCS += $(RTL_DIR)/npu_datapath.vhd
 VHDL_SRCS += $(RTL_DIR)/npu_register_file.vhd
+VHDL_SRCS += $(RTL_DIR)/npu_engine.vhd
 VHDL_SRCS += $(RTL_DIR)/npu_top.vhd
+VHDL_SRCS += $(RTL_DIR)/npu_axil.vhd
 
 # FPGA Wrapper (Apenas usado no Vivado ou simulação do Top FPGA)
 FPGA_SRCS += $(RTL_DIR)/fpga_tester/uart_controller.vhd

@@ -32,6 +32,7 @@ Sobre essa estrutura, os testes da NPU combinam técnicas diferentes, cada uma v
 | Estado entre execuções | `test_npu_top::test_consecutive_runs_no_reset` | Várias execuções seguidas sem *reset*, para garantir que a FSM limpa o próprio estado |
 | Compatibilidade | `test_npu_double_buffer::test_legacy_mode_unaffected` | Um recurso novo (*double buffering*) não altera o comportamento do modo anterior |
 | Teste dirigido por mecanismo | `test_npu_top`: `test_resident_weights`, `test_im2col_hw`, `test_tile_sequencer`, `test_gemv_dense`, `test_stream_overlap_fusion`, `test_layer_descriptors` | Cada mecanismo de movimentação de dados em cenários reais (por exemplo, a geometria da convolução do MNIST no *im2col*) |
+| Interface AXI4-Lite | `test_npu_axil` e `test_npu_top` com `TOP=npu_axil` | Toda a bateria do `test_npu_top` pelo AXI; uma transação por ciclo nas portas de dados; leitura e escrita aceitas no mesmo ciclo; multiplicações completas com pausas aleatórias em todos os canais (AW/W, B, AR e R) |
 | Ponta a ponta com modelos treinados | `test_npu_mnist`, `test_npu_iris` | Modelos treinados com o scikit-learn (regressão logística no MNIST e no Iris) são quantizados e executados na NPU; a saída precisa ser idêntica à do modelo quantizado, e o Iris também exige uma acurácia mínima |
 
 Os testes aleatórios usam o gerador do Python, que o Cocotb inicializa com uma semente nova a cada execução e registra no log (`Seeding Python random module with ...`). Uma execução que falhou pode ser repetida com a mesma semente:
