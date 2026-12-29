@@ -10,7 +10,18 @@
 -- ╚═╝  ╚═╝╚══════╝ ╚═════╝ ╚══════╝╚═╝     ╚═╝╚══════╝╚══════╝  
 --                                                        
 -- Descrição: NPU - Register File & MMIO Decoder 
---            (Atualizado: True Burst Data Strobes e Edge Guard no Controle)
+--
+--            Leitura e escrita chegam por canais independentes, que podem ser atendidos no mesmo ciclo
+--            (como o AW/W e o AR do AXI4-Lite). Cada canal tem um pedido (endereço) e um aceite (wr_en_i,
+--            rd_en_i): quem conduz o banco (npu_axil ou o adaptador legado do npu_top) só aceita um
+--            pedido com o stall do canal em zero, e o efeito acontece no ciclo do aceite.
+--
+--              - Portas de dados (DESC, W_PORT, I_PORT, IMG, O_DATA): efeito no próprio ciclo do aceite
+--                (escrita na RAM/fila, pop da FIFO), uma transferência por ciclo.
+--              - Registradores de controle: a escrita é registrada e aplicada no ciclo seguinte, e é
+--                ignorada com a NPU ocupada (BUSY). Leitura e escrita esperam o processador de comandos
+--                terminar o programa (cp_idle), para que as duas fontes nunca escrevam no mesmo ciclo.
+--              - rd_data_o é combinacional de rd_addr_i; quem conduz o banco registra o dado no aceite.
 --
 -- Autor    : [André Maiolini]
 -- Data     : [21/01/2026]
@@ -38,12 +49,14 @@ entity npu_register_file is
         clk           : in  std_logic;
         rst_n         : in  std_logic;
 
-        vld_i         : in  std_logic;
-        rdy_o         : out std_logic;
-        we_i          : in  std_logic;
-        addr_i        : in  std_logic_vector(31 downto 0);
-        data_i        : in  std_logic_vector(31 downto 0);
-        data_o        : out std_logic_vector(31 downto 0);
+        wr_addr_i     : in  std_logic_vector(7 downto 0);        -- Escrita: endereço (offset)
+        wr_data_i     : in  std_logic_vector(31 downto 0);       -- Escrita: dado
+        wr_stall_o    : out std_logic;                           -- Escrita em wr_addr_i não pode ser aceita
+        wr_en_i       : in  std_logic;                           -- Escrita aceita neste ciclo
+        rd_addr_i     : in  std_logic_vector(7 downto 0);        -- Leitura: endereço (offset)
+        rd_data_o     : out std_logic_vector(31 downto 0);       -- Leitura: dado (combinacional)
+        rd_stall_o    : out std_logic;                           -- Leitura em rd_addr_i não pode ser aceita
+        rd_en_i       : in  std_logic;                           -- Leitura aceita neste ciclo
 
         sts_busy      : in  std_logic;
         sts_done      : in  std_logic;
@@ -113,7 +126,6 @@ end entity npu_register_file;
 architecture rtl of npu_register_file is
 
     -- Trava Síncrona do Edge Guard para o Slow Path (Controle)
-    signal r_rdy_spath   : std_logic := '0';
 
     -- Registradores Internos (Ponteiros de Datapath)
     signal r_run_size    : unsigned(31 downto 0) := (others => '0');
@@ -156,8 +168,10 @@ architecture rtl of npu_register_file is
     signal s_acc_clear   : std_logic := '0';
 
     -- Sinais auxiliares combinacionais
-    signal s_addr_idx    : integer range 0 to 255 := 0;
-    signal s_is_data_port: boolean;
+    signal s_wr_idx      : integer range 0 to 255 := 0;
+    signal s_rd_idx      : integer range 0 to 255 := 0;
+    signal s_wr_data_port: boolean;
+    signal s_rd_data_port: boolean;
 
 begin
 
@@ -191,14 +205,15 @@ begin
     cfg_out_loop  <= r_out_cfg(2);
     cfg_out_order <= r_out_cfg(0);
     cfg_out_unpack<= r_out_cfg(1);
-    ram_w_data    <= data_i; 
+    ram_w_data    <= wr_data_i;
     cmd_start     <= s_cmd_start;
     cmd_clear     <= s_acc_clear;
 
     -- Decodificação Combinacional
-    s_addr_idx     <= to_integer(unsigned(addr_i(7 downto 0))) when not is_x(addr_i(7 downto 0)) else 0;
-    s_is_data_port <= (s_addr_idx = 16#10#) or (s_addr_idx = 16#14#) or (s_addr_idx = 16#18#) or (s_addr_idx = 16#1C#) or
-                      (s_addr_idx = 16#0C#);
+    s_wr_idx       <= to_integer(unsigned(wr_addr_i)) when not is_x(wr_addr_i) else 0;
+    s_rd_idx       <= to_integer(unsigned(rd_addr_i)) when not is_x(rd_addr_i) else 0;
+    s_wr_data_port <= npu_is_data_port(wr_addr_i);
+    s_rd_data_port <= npu_is_data_port(rd_addr_i);
 
     -- ========================================================================
     -- MULTIPLEXAÇÃO COMBINACIONAL (Zero Latency Bar)
@@ -207,22 +222,27 @@ begin
     -- ainda executa): segura o barramento até chegar o próximo resultado (permite que o DMA ou a
     -- CPU esvaziem a FIFO durante a execução). Com a NPU parada e sem programa, responde na hora,
     -- como antes, para nunca travar o barramento.
-    s_out_stall <= (s_addr_idx = 16#18#) and we_i = '0' and fifo_r_valid = '0' and (sts_busy = '1' or cp_idle = '0');
+    s_out_stall <= (s_rd_idx = 16#18#) and fifo_r_valid = '0' and (sts_busy = '1' or cp_idle = '0');
 
-    rdy_o  <= r_rdy_spath when not s_is_data_port else
-              '0'         when s_out_stall or s_desc_stall else
-              vld_i;
+    -- Registradores de controle esperam o programa de descritores terminar. Uma escrita de controle
+    -- aceita só tem efeito dois ciclos depois (r_bus_wr, depois o pulso de START): até lá as leituras
+    -- esperam, para que quem lê depois da resposta da escrita (B, no AXI) já veja o efeito (BUSY de
+    -- pé, DONE baixo). Sem isso, com leitura e escrita em canais separados, uma leitura da O_DATA
+    -- logo depois do START encontraria a NPU parada e a FIFO vazia, e voltaria zero.
+    rd_stall_o <= '1' when s_out_stall or (not s_rd_data_port and cp_idle = '0') or
+                           r_bus_wr = '1' or s_cmd_start = '1' else '0';
+    wr_stall_o <= '1' when s_desc_stall or (not s_wr_data_port and cp_idle = '0') else '0';
 
-    data_o <= (0 => sts_busy, 1 => sts_done, 3 => fifo_r_valid, 4 => cp_idle, others => '0') when s_addr_idx = 16#00# else
-              fifo_r_data when s_addr_idx = 16#18# else
-              std_logic_vector(r_wgt_base) when s_addr_idx = 16#20# else
-              std_logic_vector(r_inp_base) when s_addr_idx = 16#24# else
-              (0 => r_im2col_en, others => '0') when s_addr_idx = 16#28# else
-              x"00" & r_im_geom when s_addr_idx = 16#2C# else
-              x"0000" & std_logic_vector(r_im_nwin) when s_addr_idx = 16#30# else
-              "0000000000" & r_tiles_cfg when s_addr_idx = 16#34# else
-              "00000000000000000000000000000" & r_out_cfg when s_addr_idx = 16#38# else
-              "0000000000000000000000000000" & r_mode when s_addr_idx = 16#3C# else
+    rd_data_o <= (0 => sts_busy, 1 => sts_done, 3 => fifo_r_valid, 4 => cp_idle, others => '0') when s_rd_idx = 16#00# else
+              fifo_r_data when s_rd_idx = 16#18# else
+              std_logic_vector(r_wgt_base) when s_rd_idx = 16#20# else
+              std_logic_vector(r_inp_base) when s_rd_idx = 16#24# else
+              (0 => r_im2col_en, others => '0') when s_rd_idx = 16#28# else
+              x"00" & r_im_geom when s_rd_idx = 16#2C# else
+              x"0000" & std_logic_vector(r_im_nwin) when s_rd_idx = 16#30# else
+              "0000000000" & r_tiles_cfg when s_rd_idx = 16#34# else
+              "00000000000000000000000000000" & r_out_cfg when s_rd_idx = 16#38# else
+              "0000000000000000000000000000" & r_mode when s_rd_idx = 16#3C# else
               (others => '0');
 
     -- ========================================================================
@@ -230,12 +250,12 @@ begin
     -- ========================================================================
     -- Estes sinais não podem ser registrados (FF), pois precisam habilitar a
     -- RAM/FIFO no exato instante em que o DMA apresenta o dado no barramento.
-    wgt_we   <= '1' when (s_is_data_port and vld_i = '1' and we_i = '1' and s_addr_idx = 16#10#) else '0';
-    inp_we   <= '1' when (s_is_data_port and vld_i = '1' and we_i = '1' and s_addr_idx = 16#14#) else '0';
-    img_we   <= '1' when (s_is_data_port and vld_i = '1' and we_i = '1' and s_addr_idx = 16#1C#) else '0';
-    s_desc_stall <= (s_addr_idx = 16#0C#) and we_i = '1' and desc_ready = '0';
-    desc_we  <= '1' when (s_is_data_port and vld_i = '1' and we_i = '1' and s_addr_idx = 16#0C# and not s_desc_stall) else '0';
-    fifo_pop <= '1' when (s_is_data_port and vld_i = '1' and we_i = '0' and s_addr_idx = 16#18# and not s_out_stall) else '0';
+    wgt_we   <= '1' when wr_en_i = '1' and s_wr_idx = 16#10# else '0';
+    inp_we   <= '1' when wr_en_i = '1' and s_wr_idx = 16#14# else '0';
+    img_we   <= '1' when wr_en_i = '1' and s_wr_idx = 16#1C# else '0';
+    s_desc_stall <= (s_wr_idx = 16#0C#) and desc_ready = '0';
+    desc_we  <= '1' when wr_en_i = '1' and s_wr_idx = 16#0C# else '0';
+    fifo_pop <= '1' when rd_en_i = '1' and s_rd_idx = 16#18# else '0';
 
 
     -- Processo Síncrono (Atualização de Pointers e Slow Path)
@@ -246,7 +266,6 @@ begin
     begin
         if rising_edge(clk) then
             if rst_n = '0' then
-                r_rdy_spath  <= '0';
                 r_bus_wr     <= '0';
                 r_wgt_wr_ptr <= (others => '0');
                 r_inp_wr_ptr <= (others => '0');
@@ -282,37 +301,24 @@ begin
                 -- --------------------------------------------------------------------
                 -- CAMINHO 1: FAST PATH (Apenas Pointers)
                 -- --------------------------------------------------------------------
-                if s_is_data_port then
-                    if vld_i = '1' then
-                        if we_i = '1' then
-                            if s_addr_idx = 16#10# then
-                                r_wgt_wr_ptr <= r_wgt_wr_ptr + 1;
-                            elsif s_addr_idx = 16#14# then
-                                r_inp_wr_ptr <= r_inp_wr_ptr + 1;
-                            elsif s_addr_idx = 16#1C# then
-                                r_img_wr_ptr <= r_img_wr_ptr + 1;
-                            end if;
-                        end if;
+                if wr_en_i = '1' and s_wr_data_port then
+                    if s_wr_idx = 16#10# then
+                        r_wgt_wr_ptr <= r_wgt_wr_ptr + 1;
+                    elsif s_wr_idx = 16#14# then
+                        r_inp_wr_ptr <= r_inp_wr_ptr + 1;
+                    elsif s_wr_idx = 16#1C# then
+                        r_img_wr_ptr <= r_img_wr_ptr + 1;
                     end if;
-                    r_rdy_spath <= '0'; 
 
                 -- --------------------------------------------------------------------
-                -- CAMINHO 2: SLOW PATH (Registradores de Controle com Edge Guard)
+                -- CAMINHO 2: SLOW PATH (Registradores de Controle)
                 -- --------------------------------------------------------------------
                 -- Com um programa de descritores em execução, escritas de configuração pelo
-                -- barramento esperam (rdy só sobe quando o programa termina), então as duas
-                -- fontes nunca escrevem no mesmo ciclo.
-                else
-                    if vld_i = '1' and r_rdy_spath = '0' and cp_idle = '1' then
-                        r_rdy_spath <= '1';
-                        if we_i = '1' and sts_busy = '0' then
-                            r_bus_wr   <= '1';
-                            r_bus_addr <= s_addr_idx;
-                            r_bus_data <= data_i;
-                        end if;
-                    elsif vld_i = '0' then
-                        r_rdy_spath <= '0';
-                    end if;
+                -- barramento esperam (wr_stall_o), então as duas fontes nunca escrevem no mesmo ciclo.
+                elsif wr_en_i = '1' and sts_busy = '0' then
+                    r_bus_wr   <= '1';
+                    r_bus_addr <= s_wr_idx;
+                    r_bus_data <= wr_data_i;
                 end if;
 
                 if r_bus_wr = '1' then

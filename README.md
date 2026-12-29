@@ -20,6 +20,7 @@ Para a fundamentação, a arquitetura detalhada, o mapeamento das camadas no arr
 - Pós-processamento (PPU) em *pipeline* de 4 estágios: viés, escala, arredondamento, ReLU e saturação;
 - Mecanismos de movimentação de dados: pesos e vieses residentes, *im2col* em hardware, sequenciador de *tiles*, *tiles* encadeados, *streaming* e fusão de camadas;
 - Processador de comandos que executa a rede inteira a partir de um programa de descritores (`WRITE`/`WAIT`/`END`) enviado por DMA;
+- Interface AXI4-Lite (`npu_axil`), com leitura e escrita em canais independentes e uma transação por ciclo nas portas de dados, além do barramento `vld`/`rdy` original (`npu_top`);
 - Verificação com Cocotb e *hardware-in-the-loop* na Nexys A7-100T (Artix-7) a 100 MHz.
 
 Integrada ao SoC, a NPU chega a **12,2 MACs úteis por ciclo** (76% do teto de 16), **7.477×** mais rápida que o núcleo RV32I no mesmo produto de matrizes, e executa a CNN do MNIST em **1.506 ciclos** (15 µs) por imagem.
@@ -29,8 +30,10 @@ Integrada ao SoC, a NPU chega a **12,2 MACs úteis por ciclo** (76% do teto de 1
 Pré-requisitos: `ghdl`, `gtkwave`, Python 3 com `cocotb` e, para a FPGA, o Xilinx Vivado.
 
 ```bash
-# Simular a NPU completa
+# Simular a NPU completa (barramento vld/rdy e AXI4-Lite)
 make cocotb TOP=npu_top TEST=test_npu_top
+make cocotb TOP=npu_axil TEST=test_npu_top
+make cocotb TOP=npu_axil TEST=test_npu_axil
 
 # Gerar o bitstream (se necessário) e programar a placa
 make fpga

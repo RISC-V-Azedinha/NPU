@@ -28,4 +28,21 @@ package npu_pkg is
     -- Tipo para acumulação (Signed 32-bit)
     subtype npu_acc_t is signed(ACC_WIDTH-1 downto 0);
 
+    -- =========================================================================
+    -- Mapa de registradores
+    -- =========================================================================
+
+    -- Portas de dados (DESC, W_PORT, I_PORT, O_DATA, IMG): atendem um acesso por ciclo. Os demais
+    -- endereços são registradores de controle, que só aceitam acesso com o processador de comandos parado.
+    function npu_is_data_port(addr : std_logic_vector(7 downto 0)) return boolean;
+
 end package npu_pkg;
+
+package body npu_pkg is
+
+    function npu_is_data_port(addr : std_logic_vector(7 downto 0)) return boolean is
+    begin
+        return addr = x"0C" or addr = x"10" or addr = x"14" or addr = x"18" or addr = x"1C";
+    end function;
+
+end package body npu_pkg;

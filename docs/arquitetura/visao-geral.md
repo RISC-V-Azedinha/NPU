@@ -1,17 +1,17 @@
 # Visão geral
 
-A NPU (`npu_top.vhd`) é um coprocessador mapeado em memória. A CPU, ou um canal de DMA, configura-a escrevendo em registradores e envia os dados por portas dedicadas; a NPU calcula e entrega os resultados numa fila de saída, de onde são lidos pelo mesmo barramento.
+A NPU é um coprocessador mapeado em memória, com dois topos: `npu_axil.vhd`, escravo AXI4-Lite, e `npu_top.vhd`, com o barramento `vld`/`rdy` original (ver [Interface com o sistema](#interface-com-o-sistema)). Os dois envolvem o mesmo `npu_engine.vhd`. A CPU, ou um canal de DMA, configura-a escrevendo em registradores e envia os dados por portas dedicadas; a NPU calcula e entrega os resultados numa fila de saída, de onde são lidos pelo mesmo barramento.
 
 <figure class="ax-figura" markdown>
   ![Arquitetura da NPU](../assets/figuras/npu.svg){ width="780" }
-  <figcaption>Arquitetura da NPU (<code>npu_top.vhd</code>). As ativações vêm da RAM de ativações ou, na convolução, das janelas montadas pelo <em>im2col</em> a partir da imagem, escolhidas por um multiplexador; os resultados passam pela PPU até a FIFO de saída ou, na fusão de camadas, voltam à RAM de ativações.</figcaption>
+  <figcaption>Arquitetura da NPU (<code>npu_engine.vhd</code>). As ativações vêm da RAM de ativações ou, na convolução, das janelas montadas pelo <em>im2col</em> a partir da imagem, escolhidas por um multiplexador; os resultados passam pela PPU até a FIFO de saída ou, na fusão de camadas, voltam à RAM de ativações.</figcaption>
 </figure>
 
 A arquitetura se divide em um **plano de controle** e um **caminho de dados**.
 
 ## Plano de controle
 
-- **Banco de registradores** (`npu_register_file`): decodifica os acessos MMIO. Reúne os registradores de controle (`STATUS`, `CMD`, `CONFIG`), as portas de dados (`W_PORT`, `I_PORT`, `IMG`, `O_DATA`, `DESC`) e a configuração das camadas (bases das memórias, geometria do *im2col*, número de *tiles*, modo, formato da saída, quantização e vieses). O mapa completo está na [API de programação](../software.md#api-de-programacao).
+- **Banco de registradores** (`npu_register_file`): decodifica os acessos MMIO, com canais de escrita e de leitura independentes. Reúne os registradores de controle (`STATUS`, `CMD`, `CONFIG`), as portas de dados (`W_PORT`, `I_PORT`, `IMG`, `O_DATA`, `DESC`) e a configuração das camadas (bases das memórias, geometria do *im2col*, número de *tiles*, modo, formato da saída, quantização e vieses). O mapa completo está na [API de programação](../software.md#api-de-programacao).
 - **Controlador** (`npu_controller`): máquina de estados que, a partir de um comando `START`, gera os ponteiros de leitura das memórias locais e os sinais do núcleo, sequencia as passagens (*tiles*) e controla o esvaziamento dos acumuladores. Ver [Memórias e controle](memorias-controle.md).
 - **Processador de comandos** (`npu_cmd_proc`): executa programas de configuração (descritores de camada) recebidos pela porta `DESC`, de modo que a CPU não precisa escrever registradores durante a inferência. Ver [Processador de comandos](memorias-controle.md#processador-de-comandos).
 
@@ -33,7 +33,16 @@ No SoC RISC-V, a NPU é um escravo da interconexão *crossbar*, ao lado da RAM, 
 
 ## Interface com o sistema
 
-A comunicação com o hospedeiro usa E/S mapeada em memória (MMIO): sinais de endereço, dado e escrita (`addr_i`, `data_i`, `we_i`) e leitura (`data_o`), com *handshake* de validade e prontidão (`vld`/`rdy`) que permite à NPU **segurar o barramento** quando um dado ainda não está disponível. Esse recurso é o que permite ler a saída ou enviar descritores sem consultar o registrador de estado. Ao fim de um cálculo, a NPU pode sinalizar a CPU pela interrupção `irq_done_o`.
+A comunicação com o hospedeiro usa E/S mapeada em memória (MMIO). O banco de registradores recebe a escrita e a leitura por **canais independentes**, cada um com endereço, aceite e um sinal de espera (*stall*), e há dois topos para ligá-los a um barramento:
+
+| Topo | Barramento | Comportamento |
+|---|---|---|
+| `npu_axil` | AXI4-Lite (escravo) | Escrita (AW/W/B) e leitura (AR/R) no mesmo ciclo; uma transação por ciclo em cada canal enquanto o mestre aceita as respostas; respostas B e R registradas. É o topo usado no SoC RISC-V |
+| `npu_top` | `vld`/`rdy` original (`addr_i`, `data_i`, `we_i`, `data_o`) | Um acesso por vez; portas de dados respondem no ciclo do pedido, registradores de controle um ciclo depois. Usado pelos testes e pelo `fpga_tester` |
+
+Nos dois, a NPU pode **segurar o pedido** quando o dado ainda não está disponível: a leitura da `O_DATA` com a FIFO vazia e a NPU ocupada espera o próximo resultado, e a escrita na `DESC` com a fila cheia espera abrir espaço (no AXI, segurando o `ARREADY` ou o `AWREADY`). Esse recurso é o que permite ler a saída ou enviar descritores sem consultar o registrador de estado. Uma escrita de controle só tem efeito dois ciclos depois de aceita; até lá, as leituras esperam, para que quem lê depois da resposta da escrita já veja o efeito (por exemplo, `BUSY` depois do `START`).
+
+No `npu_axil`, só os 8 bits menos significativos do endereço são decodificados, a escrita é sempre da palavra inteira (`WSTRB` é ignorado) e a resposta é sempre `OKAY`. Ao fim de um cálculo, a NPU pode sinalizar a CPU pela interrupção `irq_done_o`.
 
 ## Mecanismos de movimentação de dados
 

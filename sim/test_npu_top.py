@@ -111,7 +111,55 @@ def unpack_int8(packed):
 # DRIVERS MMIO
 # ==============================================================================
 
+def is_axil(dut):
+    """O topo é o npu_axil (AXI4-Lite) em vez do npu_top (vld/rdy)."""
+    return hasattr(dut, "s_axil_awvalid")
+
+def engine(dut):
+    """O npu_engine (a NPU sem a interface de barramento), nos dois topos."""
+    return dut.u_engine
+
+async def axil_write(dut, addr, data, timeout=10000):
+    dut.s_axil_awaddr.value  = addr
+    dut.s_axil_wdata.value   = int(data) & 0xFFFFFFFF
+    dut.s_axil_awvalid.value = 1
+    dut.s_axil_wvalid.value  = 1
+    dut.s_axil_bready.value  = 1
+    while timeout > 0:
+        await RisingEdge(dut.clk)
+        timeout -= 1
+        if dut.s_axil_awready.value == 1:
+            break
+    dut.s_axil_awvalid.value = 0
+    dut.s_axil_wvalid.value  = 0
+    while timeout > 0:
+        await RisingEdge(dut.clk)
+        timeout -= 1
+        if dut.s_axil_bvalid.value == 1:
+            break
+    assert timeout > 0, f"AXI: escrita em 0x{addr:02X} sem resposta"
+
+async def axil_read(dut, addr, timeout=10000):
+    dut.s_axil_araddr.value  = addr
+    dut.s_axil_arvalid.value = 1
+    dut.s_axil_rready.value  = 1
+    while timeout > 0:
+        await RisingEdge(dut.clk)
+        timeout -= 1
+        if dut.s_axil_arready.value == 1:
+            break
+    dut.s_axil_arvalid.value = 0
+    while timeout > 0:
+        await RisingEdge(dut.clk)
+        timeout -= 1
+        if dut.s_axil_rvalid.value == 1:
+            return int(dut.s_axil_rdata.value)
+    return 0
+
 async def mmio_write(dut, addr, data):
+    if is_axil(dut):
+        await axil_write(dut, addr, data)
+        return
     dut.addr_i.value = addr
     dut.data_i.value = int(data) & 0xFFFFFFFF
     dut.we_i.value   = 1
@@ -128,6 +176,8 @@ async def mmio_write(dut, addr, data):
     await RisingEdge(dut.clk) 
 
 async def mmio_read(dut, addr):
+    if is_axil(dut):
+        return await axil_read(dut, addr)
     dut.addr_i.value = addr
     dut.we_i.value   = 0
     dut.vld_i.value  = 1
@@ -145,10 +195,14 @@ async def mmio_read(dut, addr):
     return data
 
 async def reset_dut(dut):
-    dut.vld_i.value  = 0
-    dut.we_i.value   = 0
-    dut.addr_i.value = 0
-    dut.data_i.value = 0
+    if is_axil(dut):
+        for sig in ("awaddr", "awvalid", "wdata", "wvalid", "bready", "araddr", "arvalid", "rready"):
+            getattr(dut, "s_axil_" + sig).value = 0
+    else:
+        dut.vld_i.value  = 0
+        dut.we_i.value   = 0
+        dut.addr_i.value = 0
+        dut.data_i.value = 0
     dut.rst_n.value  = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value  = 1
@@ -274,10 +328,16 @@ async def test_chaos_monkey_mmio(dut):
         for _ in range(50): # 50 tentativas de sabotagem
             # A trava só protege a NPU enquanto ela está BUSY: depois do DONE, uma escrita no CMD
             # (ex.: ACC_CLEAR, que zera a FIFO) é legítima, então o macaco para de sabotar ali
-            if dut.s_sts_busy.value == 0: break
+            if engine(dut).s_sts_busy.value == 0: break
             target_reg = random.choice([REG_CONFIG, REG_QUANT_MULT, REG_WRITE_W, REG_CMD])
             garbage_data = random.randint(0, 0xFFFFFFFF)
             
+            if is_axil(dut):
+                # No AXI a escrita tem canal próprio: concorre com as leituras do STATUS
+                await axil_write(dut, target_reg, garbage_data)
+                await ClockCycles(dut.clk, random.randint(1, 5))
+                continue
+
             # Tenta escrever sem esperar handshake (fire and forget)
             dut.addr_i.value = target_reg
             dut.data_i.value = garbage_data
@@ -1029,12 +1089,12 @@ async def test_layer_descriptors(dut):
     max_fill = 0
     for w in long_prog:
         await mmio_write(dut, REG_DESC, w)
-        max_fill = max(max_fill, int(dut.u_cmd_proc.u_queue.count.value))
+        max_fill = max(max_fill, int(engine(dut).u_cmd_proc.u_queue.count.value))
     assert max_fill == 128, f"A fila deveria ter enchido (máximo {max_fill})"
     await ClockCycles(dut.clk, 3000)
     while (await mmio_read(dut, REG_STATUS) & STATUS_PROG_END) == 0: await RisingEdge(dut.clk)
     last = {i % 32: v for i, v in enumerate(vals)}
-    assert int(dut.u_reg_file.r_bias_vec.value) == sum(v << (32 * i) for i, v in last.items()), "Programa longo perdeu palavras"
+    assert int(engine(dut).u_reg_file.r_bias_vec.value) == sum(v << (32 * i) for i, v in last.items()), "Programa longo perdeu palavras"
     log_info(f"Programa de {len(long_prog)} palavras (> fila de 128) executado sem perdas")
 
     log_success("Descritores de camada e biases residentes corretos.")
