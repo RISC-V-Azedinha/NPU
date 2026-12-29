@@ -149,4 +149,4 @@ static const uint32_t cnn_prog[] = {
 };
 ```
 
-A cada inferência, a CPU envia esse programa por DMA para a porta `DESC`, em 264 ciclos, e não escreve mais nenhum registrador da NPU. O código completo está em `fpga/sw/server/cnn_server.c`, no repositório do [SoC RISC-V](https://github.com/RISC-V-Azedinha/RISC-V).
+A cada inferência, a CPU envia esse programa por DMA para a porta `DESC`, em 264 ciclos, e não escreve mais nenhum registrador da NPU. O código completo está em `sw/server/cnn_server.c`, no repositório do [SoC RISC-V](https://github.com/RISC-V-Azedinha/RISC-V).
