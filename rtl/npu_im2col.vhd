@@ -80,12 +80,12 @@ architecture rtl of npu_im2col is
     type sel_arr_t  is array (0 to LANES-1) of unsigned(1 downto 0);
 
     -- Tap corrente (comum a todas as linhas)
-    signal r_tap_off  : unsigned(15 downto 0) := (others => '0');   -- Deslocamento do tap na imagem
     signal r_tap_col  : unsigned(3 downto 0)  := (others => '0');   -- Coluna do tap no kernel
     signal r_tap_cnt  : unsigned(31 downto 0) := (others => '0');   -- Taps consumidos no grupo
 
     -- Janela corrente de cada linha
     signal r_base     : addr_arr_t := (others => (others => '0'));  -- Pixel do canto da janela
+    signal r_cur      : addr_arr_t := (others => (others => '0'));  -- Tap corrente: r_base + deslocamento do tap
     signal r_col      : col_arr_t  := (others => (others => '0'));  -- Coluna da janela na saída
     signal r_win      : addr_arr_t := (others => (others => '0'));  -- Índice da janela
 
@@ -122,7 +122,7 @@ begin
         signal s_rd_addr : std_logic_vector(31 downto 0);
         signal s_wr_addr : std_logic_vector(31 downto 0);
     begin
-        s_addr    <= r_base(r) + r_tap_off;                      -- Tap corrente (ainda não emitido)
+        s_addr    <= r_cur(r);                                   -- Tap corrente (ainda não emitido)
         s_rd_addr <= std_logic_vector(resize(r_addr(r)(15 downto 2), 32));
 
         -- Streaming: o pixel do tap corrente já chegou (ou a janela é de preenchimento)
@@ -175,11 +175,11 @@ begin
     begin
         if rising_edge(clk) then
             if rst_n = '0' then
-                r_tap_off <= (others => '0');
                 r_tap_col <= (others => '0');
                 r_tap_cnt <= (others => '0');
                 for r in 0 to LANES-1 loop
                     r_base(r) <= resize(to_unsigned(r, 8) * cfg_stride, 16);
+                    r_cur(r)  <= resize(to_unsigned(r, 8) * cfg_stride, 16);
                     r_col(r)  <= to_unsigned(r, 8);
                     r_win(r)  <= to_unsigned(r, 16);
                 end loop;
@@ -187,29 +187,30 @@ begin
             elsif soc_en_i = '1' then
 
                 if start = '1' then
-                    r_tap_off <= (others => '0');
                     r_tap_col <= (others => '0');
                     r_tap_cnt <= (others => '0');
 
                     if rst_i = '1' then
                         for r in 0 to LANES-1 loop
                             r_base(r) <= resize(to_unsigned(r, 8) * cfg_stride, 16);
+                            r_cur(r)  <= resize(to_unsigned(r, 8) * cfg_stride, 16);
                             r_col(r)  <= to_unsigned(r, 8);
                             r_win(r)  <= to_unsigned(r, 16);
                         end loop;
+                    else
+                        r_cur <= r_base;                         -- O deslocamento do tap volta a 0
                     end if;
 
                 elsif issue = '1' then
 
                     -- Captura o endereço e a validade do tap emitido (lidos no ciclo seguinte)
                     for r in 0 to LANES-1 loop
-                        r_addr(r) <= r_base(r) + r_tap_off;
+                        r_addr(r) <= r_cur(r);
                         if r_win(r) < cfg_nwin then r_vld_i(r) <= '1'; else r_vld_i(r) <= '0'; end if;
                     end loop;
 
                     if r_tap_cnt = cfg_run_size - 1 then
                         -- Fim do grupo: volta ao primeiro tap e avança LANES janelas em cada linha
-                        r_tap_off <= (others => '0');
                         r_tap_col <= (others => '0');
                         r_tap_cnt <= (others => '0');
 
@@ -218,9 +219,11 @@ begin
                             if r_col(r) + LANES >= cfg_out_w then
                                 r_col(r)  <= r_col(r) + LANES - cfg_out_w;
                                 r_base(r) <= r_base(r) + s_step_wrap;
+                                r_cur(r)  <= r_base(r) + s_step_wrap;
                             else
                                 r_col(r)  <= r_col(r) + LANES;
                                 r_base(r) <= r_base(r) + s_step;
+                                r_cur(r)  <= r_base(r) + s_step;
                             end if;
                         end loop;
 
@@ -228,10 +231,14 @@ begin
                         r_tap_cnt <= r_tap_cnt + 1;
                         if r_tap_col = cfg_kw - 1 then
                             r_tap_col <= (others => '0');
-                            r_tap_off <= r_tap_off + s_row_jump;
+                            for r in 0 to LANES-1 loop
+                                r_cur(r) <= r_cur(r) + s_row_jump;
+                            end loop;
                         else
                             r_tap_col <= r_tap_col + 1;
-                            r_tap_off <= r_tap_off + 1;
+                            for r in 0 to LANES-1 loop
+                                r_cur(r) <= r_cur(r) + 1;
+                            end loop;
                         end if;
                     end if;
 
